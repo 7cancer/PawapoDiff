@@ -21,7 +21,17 @@ class FixtureLLM(BaseHTTPRequestHandler):
         )
 
     def do_POST(self):
-        json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        message = body.get("messages", [{}])[-1].get("content", "")
+        if isinstance(message, list):
+            message = next(
+                (m.get("text", "") for m in message if m.get("type") == "text"), ""
+            )
+        try:
+            payload = json.loads(message.rsplit("\n", 1)[-1])
+        except (ValueError, AttributeError):
+            payload = {}
+
         text = json.dumps(
             {
                 "summary": "API接続テスト応答（実LLMではありません）",
@@ -39,6 +49,60 @@ class FixtureLLM(BaseHTTPRequestHandler):
             },
             ensure_ascii=False,
         )
+        if payload.get("probe"):
+            text = json.dumps(
+                {
+                    "summary": (
+                        "red"
+                        if payload["probe"] == "image"
+                        else "fixture connection OK"
+                    ),
+                    "issues": [],
+                }
+            )
+        elif "candidates" in payload:
+            decision = (
+                "accepted" if payload["original"].get("recheck_feedback") else "retry"
+            )
+            text = json.dumps(
+                {
+                    "summary": "fixture verifier",
+                    "issues": [
+                        {
+                            "issue_id": i["id"],
+                            "decision": decision,
+                            "reason": "fixture: 原文を再確認",
+                        }
+                        for i in payload["candidates"]
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        elif "recheck_feedback" in payload and "paired_text" in payload:
+            pair = next(
+                p
+                for p in payload["paired_text"]
+                if p["JP"] and p["EN"] and not p["uncertain"]
+            )
+            text = json.dumps(
+                {
+                    "summary": "fixture page review",
+                    "issues": [
+                        {
+                            "page": payload["page"],
+                            "scope": "slide",
+                            "location": str(pair["location"]),
+                            "source": pair["JP"],
+                            "target": pair["EN"],
+                            "severity": "low",
+                            "description": "fixture: 翻訳候補",
+                            "evidence": "実際のJP/EN引用",
+                            "suggestion": "目視確認",
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            )
         self.respond(
             {"capabilities": ["completion", "vision"]}
             if self.path == "/api/show"

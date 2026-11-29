@@ -10,6 +10,7 @@ import struct
 import time
 from pathlib import Path
 import secrets
+import re
 import shutil
 import tempfile
 import threading
@@ -38,6 +39,7 @@ from .report import report
 from .errors import describe, readable
 from . import __version__
 from .llm_diagnostics import LLMError, event, logging_context
+from .workspace import read_json, write_json
 
 
 @dataclass
@@ -88,9 +90,81 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
     jobs = {}
     review_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="LLM")
 
+    def persist_job(key):
+        job = jobs[key]
+        with job.lock:
+            value = {
+                name: deepcopy(getattr(job, name))
+                for name in (
+                    "status",
+                    "message",
+                    "result",
+                    "documents",
+                    "diagnostic",
+                    "facts",
+                    "events",
+                    "mode",
+                    "threshold",
+                    "mappings",
+                    "consistency",
+                    "render_status",
+                    "render_error",
+                )
+            }
+            value["images"] = {
+                side: [p.name for p in paths] for side, paths in job.images.items()
+            }
+            write_json(work / key / "case.json", value)
+
+    for directory in work.iterdir():
+        if not directory.is_dir() or not re.fullmatch(r"[a-f0-9]{24}", directory.name):
+            continue
+        try:
+            value = read_json(directory / "case.json")
+            if not isinstance(value, dict) or not value:
+                raise ValueError("案件データが不正です。")
+            value["mappings"] = {
+                int(k): v for k, v in value.get("mappings", {}).items()
+            }
+            restored = {}
+            for side, names in value.get("images", {}).items():
+                if side not in ("left", "right") or any(
+                    not re.fullmatch(r"[0-9]+\.png", name) for name in names
+                ):
+                    raise ValueError("画像の保存情報が不正です。")
+                restored[side] = [directory / side / name for name in names]
+            if any(not path.is_file() for paths in restored.values() for path in paths):
+                restored = {}
+                value.update(
+                    render_status="error",
+                    render_error="保存画像が見つかりません。再生成してください。",
+                )
+            value["images"] = restored
+            if value.get("status") in ("running", "queued"):
+                value.update(
+                    status="error",
+                    message="前回の解析が中断されました。PPTXを再度読み込んでください。",
+                )
+            if value.get("render_status") == "running":
+                value.update(
+                    render_status="error",
+                    render_error="前回の画像生成が中断されました。再生成できます。",
+                )
+            jobs[directory.name] = Job(**value)
+        except (ValueError, TypeError, KeyError):
+            logging.getLogger(__name__).error(
+                "Case recovery failed case=%s", directory.name
+            )
+            jobs[directory.name] = Job(
+                status="error",
+                message="保存された案件を読み込めません。新しい案件として再アップロードするか、案件一覧から削除してください。",
+                mode="consistency",
+            )
+
     @asynccontextmanager
     async def lifespan(app):
         yield
+        app.state.harness_shutdown()
         for job in jobs.values():
             for review in job.reviews.values():
                 review["cancel"].set()
@@ -202,6 +276,8 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
             job.diagnostic.setdefault("stage", stage)
             job.message = readable(job.diagnostic)
             job.status = "error"
+        finally:
+            persist_job(key)
 
     def render_images(key):
         job = jobs[key]
@@ -257,6 +333,9 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
             )
             if job.status != "done":
                 raise
+
+        finally:
+            persist_job(key)
 
     @app.get("/api/diagnostics")
     def diagnostics():
@@ -379,6 +458,10 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
         logging.getLogger(__name__).info(
             "Upload accepted: job=%s bytes=%s", key, jobs[key].facts
         )
+        jobs[key].facts.update(
+            name=request.query_params.get("name", key)[:200], created_at=time.time()
+        )
+        persist_job(key)
         pool.submit(process, key, threshold)
         return {"id": key}
 
@@ -416,6 +499,7 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
                 mappings=job.mappings,
             )
         job.threshold = body.threshold
+        persist_job(key)
         return job.result
 
     @app.get("/api/jobs/{key}/images/{side}/{page}")
@@ -511,21 +595,27 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
     def set_mapping(key: str, page: int, body: MappingRequest):
         job = get_job(key)
         get_mapping(key, page)
-        with job.lock:
-            updated = {**job.mappings, page: body.pairs}
-            try:
-                result = compare(
-                    job.documents["left"],
-                    job.documents["right"],
-                    job.threshold,
-                    mappings=updated,
+        with app.state.harness_lock:
+            if app.state.harness_busy(key):
+                raise HTTPException(
+                    409, "検査の完了・中止後に対応付けを変更してください。"
                 )
-                consistency = check_consistency(
-                    job.documents["left"], job.documents["right"], mappings=updated
-                )
-            except Exception as error:
-                raise HTTPException(422, str(error)) from error
-            job.mappings, job.result, job.consistency = updated, result, consistency
+            with job.lock:
+                updated = {**job.mappings, page: body.pairs}
+                try:
+                    result = compare(
+                        job.documents["left"],
+                        job.documents["right"],
+                        job.threshold,
+                        mappings=updated,
+                    )
+                    consistency = check_consistency(
+                        job.documents["left"], job.documents["right"], mappings=updated
+                    )
+                except Exception as error:
+                    raise HTTPException(422, str(error)) from error
+                job.mappings, job.result, job.consistency = updated, result, consistency
+        persist_job(key)
         return {"result": result, "consistency": consistency}
 
     @app.post("/api/jobs/{key}/render")
@@ -740,6 +830,9 @@ def create_app(token=None, root=None, renderer=render, frontend=None, *, mode="d
 
     static = Path(frontend) if frontend is not None else frontend_directory()
     app.state.frontend = static
+    from .harness_api import install_harness
+
+    install_harness(app, work, jobs, get_job, persist_job)
     if static.is_dir():
         app.mount("/", BrowserFiles(directory=static, html=True), name="frontend")
     return app

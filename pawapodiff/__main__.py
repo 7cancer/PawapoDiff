@@ -111,7 +111,18 @@ def main(mode="diff"):
         logging.getLogger(__name__).exception("Bundled frontend validation failed")
         show_startup_error(str(error))
         return 1
-    app = create_app(token, mode=mode)
+    from .workspace import workspace_root, InstanceLock, read_json, write_json
+
+    root = workspace_root()
+    instance = InstanceLock(root)
+    if not instance.acquired:
+        previous = read_json(root / "instance.json", {})
+        url = previous.get("url", "")
+        if url.startswith("http://127.0.0.1:") and not args.no_browser:
+            webbrowser.open(url)
+        print("PawapoDiffは既に起動中です。開いたブラウザで確認してください。")
+        return 0
+    app = create_app(token, root=root, mode=mode)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -125,6 +136,10 @@ def main(mode="diff"):
         while not server.started and not server.should_exit:
             time.sleep(0.1)
         if server.started:
+            write_json(
+                root / "instance.json",
+                {"url": f"http://127.0.0.1:{port}/#token={token}"},
+            )
             webbrowser.open(f"http://127.0.0.1:{port}/#token={token}")
 
     if not args.no_browser:
@@ -135,7 +150,11 @@ def main(mode="diff"):
         mode,
     )
     print("PawapoDiff: 終了するにはこのウィンドウで Ctrl+C を押してください。")
-    server.run(sockets=[sock])
+    try:
+        server.run(sockets=[sock])
+    finally:
+        (root / "instance.json").unlink(missing_ok=True)
+        instance.close()
 
 
 if __name__ == "__main__":

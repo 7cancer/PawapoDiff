@@ -151,7 +151,7 @@ export type PageContext = {
   renderStatus?: string;
   onRender: () => Promise<void>;
 };
-function PageWorkspace({
+export function PageWorkspace({
   context: c,
   counts = {},
   children,

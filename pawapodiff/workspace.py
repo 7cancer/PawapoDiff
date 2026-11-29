@@ -76,7 +76,9 @@ class InstanceLock:
         self.stream = (self.root / "instance.lock").open("a+b")
         self.acquired = False
         self.stream.seek(0)
-        if self.stream.read(1) == b"":
+        # Windows byte-range locks prohibit reading the locked byte in another handle.
+        # File metadata remains readable, so initialize without touching that region.
+        if os.fstat(self.stream.fileno()).st_size == 0:
             self.stream.write(b"0")
             self.stream.flush()
         self.stream.seek(0)

@@ -698,3 +698,43 @@ summary {
     max-height: 180px;
   }
 }
+
+.workbench {
+  overflow-wrap: anywhere;
+}
+.workbench .settings-grid {
+  margin-top: 16px;
+}
+.workbench fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 18px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  padding: 14px;
+}
+.workbench pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow: auto;
+}
+.workbench .issue-table {
+  min-width: 760px;
+}
+.workbench .issue-table th:nth-child(1) {
+  width: 18%;
+}
+.workbench .issue-table th:nth-child(2) {
+  width: 32%;
+}
+.workbench .issue-table th:nth-child(3) {
+  width: 32%;
+}
+.workbench .issue-table select {
+  max-width: 100%;
+}
+.workbench > details {
+  margin: 18px 0;
+}

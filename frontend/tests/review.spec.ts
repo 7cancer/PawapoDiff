@@ -129,7 +129,7 @@ test("real PPTX in Web consistency view; CSV download; LLM protocols and custom 
   await page.getByText("既定／カスタムプロンプト", { exact: true }).click();
   // Fill the task-specific prompt without changing the task checkbox.
   await page
-    .locator("details")
+    .locator(".llm-panel details")
     .filter({
       has: page.locator(":scope > summary", {
         hasText: "既定／カスタムプロンプト",
@@ -289,8 +289,149 @@ test("Ollama defaults to Qwen3-VL 8B and preserves an explicitly selected instal
     .getByRole("button", { name: "モデル一覧・接続確認", exact: true })
     .click();
   await expect(model).toHaveValue("other-model");
+  await expect(
+    page.getByRole("button", { name: "モデル一覧・接続確認", exact: true }),
+  ).toBeEnabled();
   await page.getByRole("combobox", { name: /接続方式/ }).selectOption("openai");
   await expect(model).toHaveValue("");
   await page.getByRole("combobox", { name: /接続方式/ }).selectOption("ollama");
   await expect(model).toHaveValue("qwen3-vl:8b");
+});
+
+test("workbench applies official names, runs agents, saves issue state and reopens a case", async ({
+  page,
+}) => {
+  await upload(page, "検査ワークベンチ");
+  await expect(
+    page.getByRole("heading", { name: "検査ワークベンチ", exact: true }),
+  ).toBeVisible();
+  await page.getByText("初回設定・vLLM接続・担当設定", { exact: true }).click(); // close/open explicitly below
+  const settings = page.locator("details").filter({
+    has: page.locator(":scope > summary", {
+      hasText: "初回設定・vLLM接続・担当設定",
+    }),
+  });
+  if (!(await settings.getAttribute("open")))
+    await settings.locator(":scope > summary").click();
+  await expect(page.getByLabel("配信モデル名", { exact: true })).toHaveValue(
+    "Qwen/Qwen3.8-Flash-Next",
+  );
+  await page
+    .getByLabel("vLLM接続先URL", { exact: true })
+    .fill("http://127.0.0.1:8786/v1");
+  await page.getByLabel("配信モデル名", { exact: true }).fill("fixture-vision");
+  await page
+    .getByRole("button", { name: "設定をこのPCに保存", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("設定を保存");
+  await page
+    .getByRole("button", { name: "接続・文章／画像入力をテスト", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("動作確認が成功");
+  const agents = page.getByRole("group", { name: "担当する検査", exact: true });
+  for (const name of ["日英対応付け", "スライド翻訳", "ノート翻訳", "表記ゆれ"])
+    await agents.getByLabel(name, { exact: true }).uncheck();
+  await page
+    .getByText("公式表記の対応表（CSV／Excel）", { exact: true })
+    .click();
+  await page
+    .getByLabel("公式表記の対応表ファイル", { exact: true })
+    .setInputFiles({
+      name: "terms.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("日本語表記,正式な英語表記\n売上高,Revenue\n"),
+    });
+  await page
+    .getByRole("button", { name: "対応表を検査に適用", exact: true })
+    .click();
+  await expect(
+    page.getByText("適用済み: 1件 terms.csv", { exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "担当別の検査を開始", exact: true })
+    .click();
+  await expect(
+    page.getByText("done: 全タスク完了。", { exact: false }),
+  ).toBeVisible();
+  await expect(page.locator(".workbench .issue-table")).toContainText(
+    "Revenue",
+  );
+  await page
+    .getByRole("button", { name: "画像を生成してページ確認", exact: true })
+    .click();
+  await expect(
+    page.getByRole("img", { name: "JPスライド 1ページ", exact: true }),
+  ).toBeVisible();
+  const select = page.locator(".workbench .issue-table select").first();
+  await select.selectOption("resolved");
+  await expect(select).toHaveValue("resolved");
+  const exported = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "全件CSVを保存", exact: true })
+    .click();
+  expect((await exported).suggestedFilename()).toBe("review-issues.csv");
+  await page.screenshot({
+    path: "test-results/agent-workbench.png",
+    fullPage: true,
+  });
+  await page.reload();
+  await page
+    .getByRole("button", { name: "検査ワークベンチ", exact: true })
+    .click();
+  await page.getByText("保存した案件・保存先", { exact: true }).click();
+  await page
+    .getByRole("button", { name: /demo-ja.pptx.*demo-en.pptx.*done/ })
+    .last()
+    .click();
+  await expect(
+    page.locator(".workbench .issue-table select").first(),
+  ).toHaveValue("resolved");
+});
+
+test("workbench executes a page reviewer and verifier-driven recheck over OpenAI-compatible HTTP", async ({
+  page,
+}) => {
+  await upload(page, "検査ワークベンチ");
+  await page
+    .getByLabel("vLLM接続先URL", { exact: true })
+    .fill("http://127.0.0.1:8786/v1");
+  await page.getByLabel("配信モデル名", { exact: true }).fill("fixture-vision");
+  await page
+    .getByLabel("この配信モデルで画像入力を使用する", { exact: true })
+    .check();
+  await page
+    .getByRole("button", { name: "接続・文章／画像入力をテスト", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText(
+    "文章・画像の動作確認が成功",
+  );
+  const agents = page.getByRole("group", { name: "担当する検査", exact: true });
+  for (const name of ["日英対応付け", "ノート翻訳", "表記ゆれ", "公式表記"])
+    await agents.getByLabel(name, { exact: true }).uncheck();
+  await agents.getByLabel("スライド翻訳", { exact: true }).check();
+  await page
+    .getByLabel("検査ページ範囲（空欄で全ページ）", { exact: true })
+    .fill("1");
+  await page
+    .getByRole("button", { name: "担当別の検査を開始", exact: true })
+    .click();
+  await expect(
+    page.getByText("done: 全タスク完了。", { exact: false }),
+  ).toBeVisible();
+  await expect(page.locator(".workbench .issue-table")).toContainText(
+    "検証済み",
+  );
+  const saved = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "全件JSONを保存", exact: true })
+    .click();
+  const stream = await (await saved).createReadStream();
+  const buffers: Buffer[] = [];
+  for await (const chunk of stream!) buffers.push(chunk);
+  const value = JSON.parse(Buffer.concat(buffers).toString("utf-8"));
+  expect(value.run.tasks).toHaveLength(1);
+  expect(value.run.tasks[0].history).toHaveLength(2);
+  expect(value.run.tasks[0].issues[0].status).toBe("accepted");
+  expect(value.run.tasks[0].issues[0].recheck_count).toBe(1);
+  expect(value.run.effective_prompts.verifier).toBeTruthy();
 });

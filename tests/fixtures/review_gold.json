@@ -1,0 +1,11 @@
+{
+  "description": "Synthetic bilingual slides and notes; quality gates require grounded accepted findings, with no extra findings on correct examples.",
+  "pages": [
+    {"JP": "出荷数は100個です。", "EN": "The shipment contains 10 units.", "JP_notes": "数量は100個です。", "EN_notes": "The quantity is 100 units."},
+    {"JP": "公開日は6月10日です。", "EN": "The release date is June 10.", "JP_notes": "公開日は6月10日です。", "EN_notes": "The release date is July 10."},
+    {"JP": "売上高は100億円です。", "EN": "Revenue is JPY 10 billion.", "JP_notes": "前年比20%増です。", "EN_notes": "This is an increase of 20% year over year."}
+  ],
+  "expected": [{"page": 1, "agent": "translation"}, {"page": 2, "agent": "notes"}],
+  "minimum_recall": 1.0,
+  "maximum_false_positive_locations": 0
+}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import { Workbench } from "./Workbench";
 import { sessionToken } from "./session";
 import { MappingEditor, ConsistencyPanel, LLMPanel } from "./ReviewTools";
 type Shape = { name: string; box: number[] };
@@ -135,7 +136,9 @@ function App() {
     if (token)
       api("health")
         .then((r) => r.json())
-        .then((d) => setActiveTab(d.mode || "diff"))
+        .then((d) =>
+          setActiveTab(d.mode === "consistency" ? "workbench" : "diff"),
+        )
         .catch((error) => setError(String(error)));
   }, []);
   useEffect(() => {
@@ -230,7 +233,7 @@ function App() {
     try {
       const j = await (
         await api(
-          `jobs?mode=${activeTab === "diff" ? "diff" : "consistency"}`,
+          `jobs?mode=${activeTab === "diff" ? "diff" : "consistency"}&name=${encodeURIComponent(left.name + " / " + right.name)}`,
           { method: "POST", body: data },
         )
       ).json();
@@ -344,6 +347,12 @@ function App() {
       </header>
       <main>
         <nav className="app-tabs" aria-label="アプリの機能">
+          <button
+            aria-pressed={activeTab === "workbench"}
+            onClick={() => setActiveTab("workbench")}
+          >
+            検査ワークベンチ
+          </button>
           <button
             aria-pressed={activeTab === "diff"}
             onClick={() => setActiveTab("diff")}
@@ -894,6 +903,45 @@ function App() {
             />
           </>
         )}
+        <div hidden={activeTab !== "workbench"}>
+          <Workbench
+            api={api}
+            download={download}
+            job={status?.status === "done" ? job : ""}
+            context={{
+              page,
+              count: status?.pages || 0,
+              onPageChange: setPage,
+              images,
+              notes: status?.result?.speaker_notes || [],
+              renderStatus: status?.render_status,
+              onRender: () => action(generateImages),
+            }}
+            onCase={(id) => {
+              setStatus(null);
+              setJob(id);
+              setPage(1);
+              setImageState(null);
+              setActiveTab("workbench");
+            }}
+            mapping={
+              status?.status === "done" ? (
+                <MappingEditor
+                  api={api}
+                  job={job}
+                  page={page}
+                  onApply={(data) =>
+                    setStatus({
+                      ...status,
+                      result: data.result,
+                      consistency: data.consistency,
+                    })
+                  }
+                />
+              ) : null
+            }
+          />
+        </div>
         <div hidden={activeTab !== "llm"}>
           <LLMPanel
             api={api}
